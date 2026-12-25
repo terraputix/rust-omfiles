@@ -1,6 +1,7 @@
 use ndarray::ArrayD;
 use omfiles::reader::OmFileReader;
-use omfiles::traits::OmFileWriterBackend;
+use omfiles::reader_async::OmFileReaderAsync;
+use omfiles::traits::{OmFileReaderBackend, OmFileReaderBackendAsync, OmFileWriterBackend};
 use omfiles::writer::OmFileWriter;
 use omfiles::{InMemoryBackend, OmCompressionType, OmFilesError};
 use std::sync::Arc;
@@ -169,48 +170,63 @@ fn write_i32_om_file<Backend: OmFileWriterBackend>(backend: Backend) -> Result<(
     Ok(())
 }
 
-#[macro_rules_attribute::apply(smol_macros::test)]
-async fn cancelling_a_read_releases_the_shared_permit() -> Result<(), OmFilesError> {
-    use omfiles::reader_async::OmFileReaderAsync;
-    use omfiles::traits::{OmFileReaderBackend, OmFileReaderBackendAsync};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::task::{Context, Waker};
+#[derive(Clone, Copy)]
+enum Response {
+    Complete,
+    Stall,
+    Yield,
+    Short,
+}
 
-    struct Backend {
-        file: InMemoryBackend,
-        stall_after: AtomicUsize,
+struct ScriptedBackend {
+    file: InMemoryBackend,
+    responses: std::sync::Mutex<std::collections::VecDeque<Response>>,
+}
+
+impl OmFileReaderBackendAsync for ScriptedBackend {
+    type Bytes = Vec<u8>;
+
+    fn count_async(&self) -> usize {
+        self.file.count()
     }
 
-    impl OmFileReaderBackendAsync for Backend {
-        type Bytes = Vec<u8>;
-
-        fn count_async(&self) -> usize {
-            self.file.count()
-        }
-
-        async fn get_bytes_async(
-            &self,
-            offset: u64,
-            count: u64,
-        ) -> Result<Self::Bytes, OmFilesError> {
-            if self.stall_after.fetch_sub(1, Ordering::Relaxed) == 0 {
-                std::future::pending::<()>().await;
+    async fn get_bytes_async(&self, offset: u64, count: u64) -> Result<Self::Bytes, OmFilesError> {
+        let response = self.responses.lock().unwrap().pop_front();
+        let mut bytes = self.file.get_bytes(offset, count)?.to_vec();
+        match response.unwrap_or(Response::Complete) {
+            Response::Complete => {}
+            Response::Stall => std::future::pending::<()>().await,
+            Response::Yield => futures_lite::future::yield_now().await,
+            Response::Short => {
+                bytes.pop();
             }
-            Ok(self.file.get_bytes(offset, count)?.to_vec())
         }
+        Ok(bytes)
     }
+}
 
+async fn scripted_reader(
+    responses: &[Response],
+) -> Result<OmFileReaderAsync<ScriptedBackend>, OmFilesError> {
     let mut file = InMemoryBackend::new(vec![]);
     write_i32_om_file(&mut file)?;
-    let backend = Arc::new(Backend {
+    let backend = Arc::new(ScriptedBackend {
         file,
-        stall_after: AtomicUsize::new(usize::MAX),
+        responses: Default::default(),
     });
     let reader = OmFileReaderAsync::new(backend.clone()).await?;
+    backend.responses.lock().unwrap().extend(responses);
+    Ok(reader)
+}
+
+#[macro_rules_attribute::apply(smol_macros::test)]
+async fn cancelling_a_read_releases_the_shared_permit() -> Result<(), OmFilesError> {
+    use std::task::{Context, Waker};
+
+    // Let the index request finish, then suspend the payload request.
+    let reader = scripted_reader(&[Response::Complete, Response::Stall]).await?;
     let mut array = reader.expect_array()?;
     array.set_max_concurrency(1.try_into().unwrap());
-    // Let the index request finish, then suspend the payload request.
-    backend.stall_after.store(1, Ordering::Relaxed);
     let mut cx = Context::from_waker(Waker::noop());
     let read = || Box::pin(array.read::<i32>(&[0..10, 0..10]));
     let mut pending = read();
@@ -220,5 +236,26 @@ async fn cancelling_a_read_releases_the_shared_permit() -> Result<(), OmFilesErr
         read().as_mut().poll(&mut cx),
         std::task::Poll::Ready(Ok(_))
     ));
+    Ok(())
+}
+
+#[macro_rules_attribute::apply(smol_macros::test)]
+async fn async_short_read_preserves_only_the_valid_prefix() -> Result<(), OmFilesError> {
+    // One index request precedes four chunks. Let the short second chunk
+    // finish before the first. Later successes must not reach the output.
+    let reader = scripted_reader(&[Response::Complete, Response::Yield, Response::Short]).await?;
+    let array = reader.expect_array_with_io_sizes(65536, 0)?;
+    let mut out = ArrayD::from_elem(vec![10, 10], -1i32);
+    let result = array
+        .read_into(&mut out, &[0..10, 0..10], &[0, 0], &[10, 10])
+        .await;
+    assert!(matches!(
+        result,
+        Err(OmFilesError::InvalidBackendRead { .. })
+    ));
+    for (index, &value) in out.indexed_iter() {
+        let expected = if index[0] < 5 && index[1] < 5 { 1 } else { -1 };
+        assert_eq!(value, expected, "at {index:?}");
+    }
     Ok(())
 }
