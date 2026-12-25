@@ -298,12 +298,12 @@ pub(crate) trait OmFileReadableImpl<Backend: OmFileReaderBackend>:
     }
 
     fn get_child_by_name(&self, name: &str) -> Option<OmFileReader<Backend>> {
-        for i in 0..self.number_of_children() {
-            let child = self.get_child_by_index(i);
-            if let Some(child) = child
-                && child.name() == name
+        let parent = self.variable();
+        for location in &parent.children {
+            if let Ok(record) = parent.backend.get_metadata(location.offset, location.size)
+                && let Some(variable) = parent.named_child(location, record, name)
             {
-                return Some(child);
+                return Some(OmFileReader { variable });
             }
         }
         None
@@ -425,12 +425,15 @@ pub(crate) trait OmFileAsyncReadableImpl<Backend: OmFileReaderBackendAsync>:
     }
 
     async fn get_child_by_name(&self, name: &str) -> Option<OmFileReaderAsync<Backend>> {
-        for i in 0..self.number_of_children() {
-            let child = self.get_child_by_index(i).await;
-            if let Some(child) = child
-                && child.name() == name
+        let parent = self.variable();
+        for location in &parent.children {
+            if let Ok(record) = parent
+                .backend
+                .get_metadata_async(location.offset, location.size)
+                .await
+                && let Some(variable) = parent.named_child(location, record, name)
             {
-                return Some(child);
+                return Some(OmFileReaderAsync { variable });
             }
         }
         None

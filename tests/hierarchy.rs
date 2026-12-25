@@ -222,3 +222,28 @@ async fn test_read_async() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
+
+#[apply(test!)]
+async fn name_lookup_skips_unreadable_siblings_and_returns_first_match()
+-> Result<(), Box<dyn std::error::Error>> {
+    let file = NamedTempFile::new()?;
+    let mut writer = OmFileWriter::new(file.as_file(), 256);
+    let first = writer.write_scalar(17i32, "match", &[])?;
+    let second = writer.write_scalar(23i32, "match", &[])?;
+    let invalid = omfiles::OmOffsetSize::new(1_000_000, 8);
+    let root = writer.write_none("root", &[invalid, first, second])?;
+    writer.write_trailer(root)?;
+    drop(writer);
+
+    let backend = Arc::new(MmapFile::new(file.reopen()?, FileAccessMode::ReadOnly)?);
+    let reader = OmFileReader::new(backend.clone())?;
+    let child = reader.get_child_by_name("match").unwrap();
+    assert_eq!(child.expect_scalar()?.read_scalar::<i32>(), Some(17));
+    assert!(reader.get_child_by_name("missing").is_none());
+
+    let reader = OmFileReaderAsync::new(backend).await?;
+    let child = reader.get_child_by_name("match").await.unwrap();
+    assert_eq!(child.expect_scalar()?.read_scalar::<i32>(), Some(17));
+    assert!(reader.get_child_by_name("missing").await.is_none());
+    Ok(())
+}

@@ -98,6 +98,22 @@ impl<Backend> Variable<Backend> {
         })
     }
 
+    // Most siblings are discarded during a name lookup. Check the borrowed
+    // name before allocating native axes and child locations for the match.
+    pub(crate) fn named_child(
+        &self,
+        location: &OmOffsetSize,
+        record: MetadataBytes<Backend>,
+        name: &str,
+    ) -> Option<Self> {
+        let bytes = record.bytes(&self.backend, location).ok()?;
+        let view = VariableView::parse(bytes).ok()?;
+        if str::from_utf8(view.name()).unwrap_or_default() != name {
+            return None;
+        }
+        Self::new(self.backend.clone(), record, location.clone(), false).ok()
+    }
+
     pub fn shared_file(&self) -> Option<&[u8]> {
         match &self.record {
             MetadataBytes::Shared(file) => Some(file(&self.backend)),

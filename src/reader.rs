@@ -25,7 +25,7 @@ use std::sync::Arc;
 /// Therefore, the traits [`OmArrayVariable`](crate::traits::OmArrayVariable), [`OmScalarVariable`](crate::traits::OmScalarVariable), and [`OmFileVariable`]
 /// need to be implemented and in scope.
 pub struct OmFileReader<Backend> {
-    variable: Variable<Backend>,
+    pub(crate) variable: Variable<Backend>,
 }
 
 impl<Backend> OmFileReader<Backend> {

@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 /// Represents any variable in an OmFile and allows access to it via an async backend.
 pub struct OmFileReaderAsync<Backend> {
-    variable: Variable<Backend>,
+    pub(crate) variable: Variable<Backend>,
 }
 
 impl<Backend> OmFileReaderAsync<Backend> {
