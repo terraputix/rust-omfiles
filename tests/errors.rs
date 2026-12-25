@@ -222,3 +222,37 @@ async fn cancelling_a_read_releases_the_shared_permit() -> Result<(), OmFilesErr
     ));
     Ok(())
 }
+
+#[test]
+fn partial_backend_write_cannot_be_retried() {
+    struct Sink(Vec<u8>);
+    impl OmFileWriterBackend for &mut Sink {
+        fn write(&mut self, data: &[u8]) -> Result<(), OmFilesError> {
+            if self.0.is_empty() {
+                self.0.extend_from_slice(&data[..16]);
+                return Err(OmFilesError::FileWriterError {
+                    errno: 5,
+                    error: "partial write".into(),
+                });
+            }
+            self.0.extend_from_slice(data);
+            Ok(())
+        }
+
+        fn synchronize(&self) -> Result<(), OmFilesError> {
+            Ok(())
+        }
+    }
+
+    let mut sink = Sink(Vec::new());
+    let mut writer = OmFileWriter::new(&mut sink, 256);
+    let root = writer.write_scalar(123456i32, "word", &[]).unwrap();
+    assert!(matches!(
+        writer.write_trailer(root.clone()),
+        Err(OmFilesError::FileWriterError { errno: 5, .. })
+    ));
+    assert!(writer.write_trailer(root).is_err());
+    assert!(writer.write_none("other", &[]).is_err());
+    drop(writer);
+    assert_eq!(sink.0.len(), 16);
+}

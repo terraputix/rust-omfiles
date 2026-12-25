@@ -8,6 +8,7 @@ pub struct OmBufferedWriter<Backend: OmFileWriterBackend> {
     write_position: usize,
     pub total_bytes_written: usize,
     initial_capacity: usize,
+    write_failed: bool,
 }
 
 fn size_error() -> OmFilesError {
@@ -30,6 +31,7 @@ impl<Backend: OmFileWriterBackend> OmBufferedWriter<Backend> {
             write_position: 0,
             total_bytes_written: 0,
             initial_capacity: initial_capacity.max(1),
+            write_failed: false,
         })
     }
 
@@ -71,7 +73,18 @@ impl<Backend: OmFileWriterBackend> OmBufferedWriter<Backend> {
         &mut self.buffer[self.write_position..]
     }
 
+    fn check_backend(&self) -> Result<(), OmFilesError> {
+        if self.write_failed {
+            return Err(OmFilesError::FileWriterError {
+                errno: 0,
+                error: "Cannot continue after a backend write error".into(),
+            });
+        }
+        Ok(())
+    }
+
     pub fn reallocate(&mut self, minimum_capacity: usize) -> Result<(), OmFilesError> {
+        self.check_backend()?;
         if self.write_position > self.buffer.len()
             || minimum_capacity > isize::MAX as usize
             || self
@@ -101,13 +114,17 @@ impl<Backend: OmFileWriterBackend> OmBufferedWriter<Backend> {
     }
 
     pub fn write_to_file(&mut self) -> Result<(), OmFilesError> {
+        self.check_backend()?;
         if self.write_position > self.buffer.len() {
             return Err(size_error());
         }
         if self.write_position == 0 {
             return Ok(());
         }
+        // A failed write may have advanced the backend by an unknown amount.
+        self.write_failed = true;
         self.backend.write(&self.buffer[..self.write_position])?;
+        self.write_failed = false;
         self.write_position = 0;
         Ok(())
     }

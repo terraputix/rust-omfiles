@@ -27,6 +27,9 @@ fn writer_error(message: &str) -> OmFilesError {
 }
 
 /// Writer for OmFile format.
+///
+/// After a backend write error, discard the partial output and start a new
+/// writer. The backend may already have written a prefix of the buffer.
 pub struct OmFileWriter<Backend: OmFileWriterBackend> {
     buffer: OmBufferedWriter<Backend>,
 }
